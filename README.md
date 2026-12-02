@@ -43,7 +43,7 @@ var FONT = {
   'Y':[5,'11,11,0A,04,04,04,04'], 'Z':[5,'1F,01,02,04,08,10,1F'],
   'a':[4,'00,00,0E,01,0F,11,0F'], 'b':[4,'10,10,1E,11,11,11,1E'], 'c':[4,'00,00,0F,10,10,10,0F'],
   'd':[4,'01,01,0F,11,11,11,0F'], 'e':[4,'00,00,0E,11,1F,10,0F'], 'f':[4,'06,08,1E,08,08,08,08'],
-  'g':[4,'00,0F,11,11,0F,01,1E'], 'h':[4,'10,10,1E,11,11,11,11'], 'i':[3,'04,00,04,04,04,04,04'],
+  'g':[4,'00,0F,11,11,0F,01,1E'], 'h':[4,'10,10,1E,11,11,11,11'], 'i':[2,'03,00,03,03,03,03,03'],
   'j':[3,'02,00,02,02,02,12,0C'], 'k':[4,'10,10,12,14,18,14,12'], 'l':[3,'0C,04,04,04,04,04,0C'],
   'm':[5,'00,00,1A,15,15,15,15'], 'n':[4,'00,00,1E,11,11,11,11'], 'o':[4,'00,00,0E,11,11,11,0E'],
   'p':[4,'00,1E,11,11,1E,10,10'], 'q':[4,'00,0F,11,11,0F,01,01'], 'r':[4,'00,00,1C,12,10,10,10'],
@@ -55,7 +55,7 @@ var FONT = {
   '6':[4,'06,08,10,1E,11,11,0E'], '7':[4,'1F,01,02,04,08,08,08'], '8':[4,'0E,11,11,0E,11,11,0E'],
   '9':[4,'0E,11,11,0F,01,02,0C'],
   ' ':[3,'00,00,00,00,00,00,00'], '.':[2,'00,00,00,00,00,0C,0C'], ',':[2,'00,00,00,00,0C,04,08'],
-  ':':[2,'00,0C,0C,00,0C,0C,00'], ';':[2,'00,0C,0C,00,0C,04,08'], '!':[1,'04,04,04,04,04,00,04'],
+  ':':[2,'00,0C,0C,00,0C,0C,00'], ';':[2,'00,0C,0C,00,0C,04,08'], '!':[2,'03,03,03,03,03,00,03'],
   '?':[4,'0E,11,01,06,04,00,04'], "'":[1,'04,04,08,00,00,00,00'], '"':[3,'0A,0A,00,00,00,00,00'],
   '-':[4,'00,00,00,0E,00,00,00'], '+':[5,'00,04,04,1F,04,04,00'], '=':[5,'00,00,1F,00,1F,00,00'],
   '/':[4,'01,01,02,04,08,10,10'], '\\':[4,'10,10,08,04,02,01,01'], '(':[3,'02,04,08,08,08,04,02'],
@@ -67,7 +67,9 @@ var FONT = {
   '\u2191':[5,'04,0E,15,04,04,04,04'], '\u2193':[5,'04,04,04,04,15,0E,04'],
   '\u25B6':[3,'00,40,60,70,60,40,00'], '\u25C0':[3,'00,04,06,07,06,04,00'],
   '\u00D7':[5,'00,11,0A,04,0A,11,00'], '\u2665':[5,'00,0A,1F,1F,0E,04,00'],
-  '\u2022':[3,'00,00,04,0E,0E,04,00']
+  '\u2022':[3,'00,00,04,0E,0E,04,00'],
+  '\u00A9':[5,'0E,11,16,14,16,11,0E'],   // (c) circle with small c
+  '\u2014':[4,'00,00,00,0F,00,00,00']    // em dash
 };
 
 (function () {
@@ -79,9 +81,24 @@ var FONT = {
     var d = FONT[k];
     var rows = d[1].split(',');
     var parsed = [];
-    for (var r = 0; r < 7; r++) parsed.push(parseInt(rows[r], 16));
-    FONT[k] = { w: d[0], rows: parsed, x: atlasW };
-    atlasW += d[0] + 1;
+    // --- normalize: find the ink extent, shift it to column 0 so no
+    // glyph ever paints into the 1px gap (letters used to merge together)
+    var minX = 5, maxX = -1;
+    for (var r = 0; r < 7; r++) {
+      var v = parseInt(rows[r], 16);
+      for (var x = 0; x < 5; x++) {
+        if (v & (1 << (4 - x))) { if (x < minX) minX = x; if (x > maxX) maxX = x; }
+      }
+      parsed.push(v);
+    }
+    var w;
+    if (maxX < 0) { minX = 0; w = d[0]; }        // blank glyph (space): keep cell
+    else {
+      for (var r2 = 0; r2 < 7; r2++) parsed[r2] <<= minX; // left-align ink (bit index grows)
+      w = maxX - minX + 1;
+    }
+    FONT[k] = { w: w, rows: parsed, x: atlasW };
+    atlasW += w + 1;
     order.push(k);
   }
 
@@ -943,6 +960,7 @@ window.TEX_PACKS = TEX_PACKS;
 var SND = {
   ctx: null,
   sfx: null, mus: null,
+  echoIn: null,        // shared delay input for melody notes
   noiseBuf: null,
   musicOn: false,
   musicTimer: null,
@@ -959,6 +977,15 @@ SND.init = function () {
   var c = SND.ctx;
   SND.sfx = c.createGain(); SND.sfx.gain.value = 0.8; SND.sfx.connect(c.destination);
   SND.mus = c.createGain(); SND.mus.gain.value = 0.45; SND.mus.connect(c.destination);
+  // ONE shared echo for melody notes (created once, never discarded —
+  // per-note delay networks used to pile up until audio died)
+  var dl = c.createDelay(1.0);
+  dl.delayTime.value = 0.45;
+  var fb = c.createGain(); fb.gain.value = 0.32;
+  var wet = c.createGain(); wet.gain.value = 0.5;
+  SND.echoIn = c.createGain();
+  SND.echoIn.connect(dl); dl.connect(fb); fb.connect(dl);
+  dl.connect(wet); wet.connect(SND.mus);
   // shared noise buffer
   var len = c.sampleRate;
   SND.noiseBuf = c.createBuffer(1, len, c.sampleRate);
@@ -983,10 +1010,11 @@ function noise(t0, dur, vol, type, freq, q, sweepTo) {
   f.type = type || 'lowpass'; f.frequency.value = freq || 1000; f.Q.value = q || 0.8;
   if (sweepTo) f.frequency.exponentialRampToValueAtTime(Math.max(30, sweepTo), t0 + dur);
   var g = c.createGain();
-  g.gain.setValueAtTime(vol, t0);
+  g.gain.setValueAtTime(Math.max(0.0001, vol), t0);
   g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
   src.connect(f); f.connect(g); g.connect(SND.sfx);
   src.start(t0); src.stop(t0 + dur + 0.02);
+  src.onended = function () { try { src.disconnect(); f.disconnect(); g.disconnect(); } catch (e) {} };
 }
 
 function tone(t0, dur, vol, type, f0, f1, dest) {
@@ -997,10 +1025,11 @@ function tone(t0, dur, vol, type, f0, f1, dest) {
   if (f1) o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
   var g = c.createGain();
   g.gain.setValueAtTime(0.0001, t0);
-  g.gain.exponentialRampToValueAtTime(vol, t0 + Math.min(0.02, dur * 0.2));
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + Math.min(0.02, dur * 0.2));
   g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
   o.connect(g); g.connect(dest || SND.sfx);
   o.start(t0); o.stop(t0 + dur + 0.02);
+  o.onended = function () { try { o.disconnect(); g.disconnect(); } catch (e) {} };
   return o;
 }
 
@@ -1074,7 +1103,8 @@ var PENTA = [523.25, 587.33, 659.25, 783.99, 880.00, 1046.50];
 
 SND.startMusic = function (mode) {
   SND.musicMode = mode || 'menu';
-  if (!SND.ctx || SND.musicOn) return;
+  if (!SND.ctx) return;
+  if (SND.musicOn) return; // mode updated above
   SND.musicOn = true;
   SND._step = 0;
   SND._nextTime = now() + 0.5;
@@ -1124,14 +1154,13 @@ SND._musicTick = function () {
     mg.gain.setValueAtTime(0.0001, nt);
     mg.gain.linearRampToValueAtTime(0.055, nt + 0.04);
     mg.gain.exponentialRampToValueAtTime(0.0001, nt + 2.2);
-    var dl = c.createDelay();
-    dl.delayTime.value = 0.45;
-    var fb = c.createGain(); fb.gain.value = 0.35;
     mo.connect(mg);
     mg.connect(SND.mus);
-    mg.connect(dl); dl.connect(fb); fb.connect(dl);
-    dl.connect(SND.mus);
+    if (SND.echoIn) mg.connect(SND.echoIn); // shared echo bus
     mo.start(nt); mo.stop(nt + 2.4);
+    (function (osc, gn) { // capture THIS note (var is function-scoped)
+      osc.onended = function () { try { osc.disconnect(); gn.disconnect(); } catch (e) {} };
+    })(mo, mg);
   }
   SND._nextTime = t + (SND.musicMode === 'game' ? 7 : 9) + Math.random() * 3;
 };
@@ -3202,7 +3231,7 @@ World.prototype.rollLootAt = function (x, y, z) {
 
 // ---------------- time ----------------
 World.prototype.timeOfDay = function () { return (this.time % 24000) / 24000; }; // 0..1
-World.prototype.isNight = function () { var t = this.timeOfDay(); return t < 0.235 || t > 0.765; };
+World.prototype.isNight = function () { var t = this.timeOfDay(); return t > 0.52; }; // sun below horizon (dusk 0.5 -> dawn 1.0/0.0)
 
 // ---------------- save / load ----------------
 function worldIndex() { return LS.get('mcx.worlds', []); }
@@ -3344,17 +3373,21 @@ function m4scale(x, y, z) {
   return m;
 }
 function m4chain() {
+  // left-to-right composition: m4chain(T, R, S) = T*R*S
+  // (first argument is applied LAST to a vertex — standard scene-graph order)
   var out = m4ident();
-  for (var i = 0; i < arguments.length; i++) m4mul(out, arguments[i], out);
+  for (var i = 0; i < arguments.length; i++) m4mul(out, out, arguments[i]);
   return out;
 }
 // view matrix from camera pos + yaw/pitch (yaw around Y, pitch around X)
+// Convention: pitch > 0 looks DOWN (mouse down). Basis must stay orthonormal:
+// forward = (-sy*cp, -sp, -cy*cp); up = forward rotated: (-sy*sp, cp, -cy*sp)
 function m4view(px, py, pz, yaw, pitch) {
   var cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
   // camera basis
   var fx = -sy * cp, fy = -sp, fz = -cy * cp;       // forward
   var rx = cy, ry = 0, rz = -sy;                     // right
-  var ux = sy * sp, uy = cp, uz = cy * sp;           // up
+  var ux = -sy * sp, uy = cp, uz = -cy * sp;         // up
   var m = m4ident();
   m[0] = rx; m[4] = ry; m[8] = rz;
   m[1] = ux; m[5] = uy; m[9] = uz;
@@ -3525,6 +3558,7 @@ SHADERS.entFS = [
   'uniform sampler2D uTex;',
   'uniform float uLight;',
   'uniform float uAlpha;',
+  'uniform vec4 uTint;',
   'uniform vec3 uFogCol;',
   'varying vec2 vUV;',
   'varying vec4 vCol;',
@@ -3532,7 +3566,7 @@ SHADERS.entFS = [
   'void main(){',
   '  vec4 tex = texture2D(uTex, vUV);',
   '  if (tex.a < 0.5) discard;',
-  '  vec3 col = tex.rgb * vCol.rgb * uLight;',
+  '  vec3 col = tex.rgb * vCol.rgb * uTint.rgb * uLight;',
   '  col = mix(col, uFogCol, vFog);',
   '  gl_FragColor = vec4(col, uAlpha);',
   '}'
@@ -4099,20 +4133,29 @@ function paintMobTiles(prefix, spec) {
   }
   var hs = entClaim(prefix + '_hs'); entNoise(hs[0], hs[1], 8, 8, spec.skin, prefix + 'hs');
   var ht = entClaim(prefix + '_ht'); entNoise(ht[0], ht[1], 8, 8, spec.hair || spec.skin, prefix + 'ht');
-  // body front 8x12
-  var bf = entClaim(prefix + '_bf'); entNoise(bf[0], bf[1], 8, 12, spec.shirt, prefix + 'bf');
+  // body front: painted 12x12 so every sampled face size fits inside the tile
+  var bf = entClaim(prefix + '_bf'); entNoise(bf[0], bf[1], 12, 12, spec.shirt, prefix + 'bf');
   if (spec.bodyStripe) entRect(bf[0] + 0, bf[1] + 4, 8, 2, spec.bodyStripe);
-  var bs = entClaim(prefix + '_bs'); entNoise(bs[0], bs[1], 8, 12, spec.shirt, prefix + 'bs');
-  // limbs 4x12
-  var ar = entClaim(prefix + '_ar'); entNoise(ar[0], ar[1], 4, 12, spec.arm || spec.skin, prefix + 'ar');
+  var bs = entClaim(prefix + '_bs'); entNoise(bs[0], bs[1], 12, 12, spec.shirt, prefix + 'bs');
+  // limbs: 12x12 (spider legs are 12px long, chicken wings 6px wide)
+  var ar = entClaim(prefix + '_ar'); entNoise(ar[0], ar[1], 12, 12, spec.arm || spec.skin, prefix + 'ar');
   if (spec.sleeve) entRect(ar[0], ar[1], 4, 4, spec.sleeve);
-  var lg = entClaim(prefix + '_lg'); entNoise(lg[0], lg[1], 4, 12, spec.pants || spec.skin, prefix + 'lg');
+  var lg = entClaim(prefix + '_lg'); entNoise(lg[0], lg[1], 12, 12, spec.pants || spec.skin, prefix + 'lg');
   // quadruped extras
   if (spec.quad) {
     var qh = entClaim(prefix + '_qh'); entNoise(qh[0], qh[1], 8, 8, spec.skin, prefix + 'qh');
-    var qb = entClaim(prefix + '_qb'); entNoise(qb[0], qb[1], 12, 16, spec.shirt, prefix + 'qb');
+    // body: 16x16 tile (cow/sheep bodies are 12 wide x 16 long — side faces sample 16px)
+    var qb = entClaim(prefix + '_qb'); entNoise(qb[0], qb[1], 16, 16, spec.shirt, prefix + 'qb');
     if (spec.woolTrim) entRect(qb[0], qb[1], 12, 2, spec.woolTrim);
-    var ql = entClaim(prefix + '_ql'); entNoise(ql[0], ql[1], 4, 10, spec.pants || spec.skin, prefix + 'ql');
+    if (spec.patches) { // white blotches like a classic cow hide
+      var pr = mulberry32(strSeed(prefix + 'patch'));
+      for (var pi = 0; pi < 5; pi++) {
+        var pw = 3 + ((pr() * 4) | 0), ph = 3 + ((pr() * 4) | 0);
+        entRect(qb[0] + ((pr() * (16 - pw)) | 0), qb[1] + ((pr() * (16 - ph)) | 0), pw, ph, '#e8e4dc');
+      }
+      entRect(qb[0] + 2, qb[1] + 2, 4, 3, spec.skin[0]);
+    }
+    var ql = entClaim(prefix + '_ql'); entNoise(ql[0], ql[1], 4, 12, spec.pants || spec.skin, prefix + 'ql');
   }
 }
 
@@ -4150,7 +4193,7 @@ function buildEntityAtlas() {
   });
   paintMobTiles('cow', {
     skin: ['#5c4033', '#523a2e', '#644839'], eyes: '#1a1a1a',
-    shirt: ['#5c4033', '#523a2e'], quad: true, pants: ['#5c4033', '#523a2e']
+    shirt: ['#5c4033', '#523a2e'], quad: true, patches: true, pants: ['#5c4033', '#523a2e']
   });
   paintMobTiles('pig', {
     skin: ['#eea3a2', '#e39695', '#f4adac'], eyes: '#1a1a1a', snout: '#d8837f',
@@ -4158,7 +4201,7 @@ function buildEntityAtlas() {
   });
   paintMobTiles('sheep', {
     skin: ['#d8c2a0', '#ccb696'], eyes: '#1a1a1a',
-    shirt: ['#e9e9e9', '#e0e0e0', '#f2f2f2'], quad: true, woolTrim: '#cfcfcf', pants: ['#d8c2a0', '#ccb696']
+    shirt: ['#e9e9e9', '#e0e0e0', '#f2f2f2'], quad: true, woolTrim: '#cfcfcf', patches: true, pants: ['#d8c2a0', '#ccb696']
   });
   paintMobTiles('chicken', {
     skin: ['#e8e8e8', '#dedede'], eyes: '#1a1a1a', beak: '#e8a33a',
@@ -4331,6 +4374,7 @@ R.init = function (gameCanvas) {
 
   this.atlasTex = GL.texture(Tex.canvas);
   buildEntityAtlas();
+  this.entTex = ENT.tex; // <-- was never assigned: entities/hand rendered black
   buildModels();
   buildClouds();
 
@@ -4491,7 +4535,7 @@ function skyColors(world, brightness) {
   var t = world.timeOfDay();
   // sun elevation: t=0 dawn, 0.25 noon, 0.5 dusk, 0.75 midnight
   var ang = (t - 0.25) * Math.PI * 2;
-  var sunH = Math.sin((t * 2 - 0.5) * Math.PI); // -1..1
+  var sunH = Math.sin(t * Math.PI * 2); // -1..1 (1 = noon, -1 = midnight)
   var day = Math.max(0, Math.min(1, sunH * 3 + 0.5));
   var dusk = Math.max(0, 1 - Math.abs(sunH) * 5);
   var rain = world.rain ? 0.6 : 0;
@@ -4539,7 +4583,7 @@ R.frame = function (state, dt) {
     gl.disable(gl.DEPTH_TEST);
     this.progSky.use();
     var cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
-    var fwd = [-sy * cp, -sp, -cy * cp], right = [cy, 0, -sy], up = [sy * sp, cp, cy * sp];
+    var fwd = [-sy * cp, -sp, -cy * cp], right = [cy, 0, -sy], up = [-sy * sp, cp, -cy * sp];
     gl.uniform3fv(this.progSky.u.uFwd, fwd);
     gl.uniform3fv(this.progSky.u.uRight, right);
     gl.uniform3fv(this.progSky.u.uUp, up);
@@ -4595,7 +4639,7 @@ R.frame = function (state, dt) {
     gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
     gl.uniform1i(this.progChunk.u.uTex, 0);
     this.dynBegin();
-    var sunA2 = world.timeOfDay() * Math.PI * 2 - Math.PI / 2;
+    var sunA2 = world.timeOfDay() * Math.PI * 2; // 0=east horizon (dawn), pi/2=overhead (noon)
     var sunDir = [Math.cos(sunA2), Math.sin(sunA2), 0];
     var moonDir = [-sunDir[0], -sunDir[1], 0];
     var sunU = [0, 0, 1]; // east-west axis is X; quad spans Z & up-ish
@@ -4820,8 +4864,6 @@ R.drawEntities = function (state, pv, cam, sky, fogNear, fogFar, fogCol) {
     if (e.type === 'item' || e.type === 'xp' || e.type === 'arrow' || e.spriteBillboard) {
       continue; // drawn with billboards below
     }
-    // entity light cache (set by logic tick)
-    if (e._lightDirty !== false && e.world) { }
     this.drawEntityModel(e.model, e, pv, cam, sky.sunLevel, fogNear, fogFar, fogCol);
   }
   // billboard entities (items, xp, arrows)
@@ -5060,8 +5102,8 @@ R.drawHeld = function (state, sky) {
   var skinIdx = state.skinIdx || 0;
   var armMesh = partMesh('pl' + skinIdx, [4, 12, 4], [2, 12, 2], { all: 'pl' + skinIdx + '_ar' });
   var mh = m4chain(
-    m4translate(0.52, -0.42 + bob - eq * 0.4, -0.72),
-    m4rotY(-0.6), m4rotX(0.55 - sw * 1.2)
+    m4translate(0.6, -0.15 + bob - eq * 0.45, -0.8),
+    m4rotY(-0.3), m4rotX(0.5 - sw * 1.3)
   );
   gl.uniformMatrix4fv(this.progEnt.u.uM, false, mh);
   GL.bindMesh(this.progEnt, armMesh.vbo, [['aPos', 3], ['aUV', 2], ['aCol', 4]], armMesh.ibo);
@@ -9241,6 +9283,8 @@ BT.onEntityKilled = function (e, from) {
     BT.spectate = true;
     GAME.battleSpectate = true;
     BT.cam.x = GAME.player.x; BT.cam.y = GAME.player.y + 4; BT.cam.z = GAME.player.z;
+    // lift the camera out of any solid blocks so spectating isn't inside a wall
+    for (var lift = 0; lift < 40 && BT.world.get(Math.floor(BT.cam.x), Math.floor(BT.cam.y), Math.floor(BT.cam.z)) !== 0; lift++) BT.cam.y += 1;
     BT.cam.yaw = GAME.player.yaw; BT.cam.pitch = GAME.player.pitch;
   }
 };
@@ -9258,6 +9302,7 @@ BT.onPlayerDied = function (src) {
   BT.spectate = true;
   GAME.battleSpectate = true;
   BT.cam.x = GAME.player.x; BT.cam.y = GAME.player.y + 4; BT.cam.z = GAME.player.z;
+  for (var lift2 = 0; lift2 < 40 && BT.world.get(Math.floor(BT.cam.x), Math.floor(BT.cam.y), Math.floor(BT.cam.z)) !== 0; lift2++) BT.cam.y += 1;
   BT.cam.yaw = GAME.player.yaw; BT.cam.pitch = GAME.player.pitch;
 };
 
@@ -9316,7 +9361,7 @@ function botTick(e, dt) {
     }
   }
 
-  var speed = 4.6;
+  var speed = 3.3; // human-pace: player walks 4.3, sneaks 1.35 — bots were 4.6 sprint-forever
   e.moving = true;
   if (e.state === 'loot' && e.targetChest) {
     var c = e.targetChest;
@@ -9475,7 +9520,8 @@ BT.drawHUD = function (ctx, state) {
   if (BT.banner) {
     var ba = Math.min(1, BT.banner.t);
     ctx.globalAlpha = ba;
-    drawText(ctx, BT.banner.text, 640, BT.banner.big ? 240 : 260, { s: BT.banner.big ? 5 : 3, col: '#ffe83a', align: 'center' });
+    var dead = GAME.player && GAME.player.dead;
+    drawText(ctx, BT.banner.text, 640, dead ? 150 : (BT.banner.big ? 240 : 260), { s: BT.banner.big ? 5 : 3, col: '#ffe83a', align: 'center' });
     ctx.globalAlpha = 1;
   }
   // spectate hint
@@ -9774,15 +9820,21 @@ window.GAME = GAME;
   // audio unlock on first gesture
   var audioStarted = false;
   function startAudio() {
-    if (audioStarted) return;
-    audioStarted = true;
-    SND.init();
-    SND.setVolumes(OPTS.sfx, OPTS.mus);
-    if (GAME.state === 'menu') SND.startMusic('menu');
-    else SND.startMusic('game');
+    if (!audioStarted) {
+      audioStarted = true;
+      SND.init();
+      SND.setVolumes(OPTS.sfx, OPTS.mus);
+      if (GAME.state === 'menu') SND.startMusic('menu');
+      else SND.startMusic('game');
+    }
+    // also recover if the browser suspended the context (tab was hidden)
+    if (SND.ctx && SND.ctx.state === 'suspended') SND.ctx.resume();
   }
   window.addEventListener('mousedown', startAudio);
   window.addEventListener('keydown', startAudio);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) startAudio();
+  });
 
   // ---------------- input ----------------
   function canvasXY(e) {
@@ -9947,7 +9999,7 @@ window.GAME = GAME;
     if (playing) {
       tickGame(dt);
     } else if (MENU.ready) {
-      MENU.camYaw += dt * 0.045;
+      MENU.camYaw -= dt * 0.045;
     }
 
     renderFrame(dt);
@@ -9961,13 +10013,15 @@ window.GAME = GAME;
       // ------- look -------
       if (INPUT.locked && !player.dead && !BT.spectate) {
         var sens = 0.0026 * OPTS.sens;
-        player.yaw += INPUT.dx * sens;
+        // mouse right (dx>0) must turn the view RIGHT: yaw convention
+        // forward = (-sin yaw, 0, -cos yaw), so yaw must DECREASE
+        player.yaw -= INPUT.dx * sens;
         // pitch > 0 looks down in this engine: mouse up (dy<0) must lower pitch
         player.pitch += (OPTS.invY ? -1 : 1) * INPUT.dy * sens;
         player.pitch = Math.max(-1.55, Math.min(1.55, player.pitch));
       }
       if (BT.spectate && INPUT.locked) {
-        BT.cam.yaw += INPUT.dx * 0.003;
+        BT.cam.yaw -= INPUT.dx * 0.003;
         BT.cam.pitch = Math.max(-1.5, Math.min(1.5, BT.cam.pitch + (OPTS.invY ? -1 : 1) * INPUT.dy * 0.003));
       }
       INPUT.dx = 0; INPUT.dy = 0;
